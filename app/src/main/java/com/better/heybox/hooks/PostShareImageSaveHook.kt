@@ -22,10 +22,29 @@ class PostShareImageSaveHook(private val module: MainModule) {
                 try {
                     val model = chain.arg(1)
                     val actions = chain.arg(2)
-                    if (module.isEnabled(App.KEY_POST_BATCH_IMAGES, false) &&
-                        model != null && actions is MutableList<*> && imagesFor(model, chain.arg(0) as? Context).isNotEmpty()) {
+                    val gate = module.isEnabled(App.KEY_POST_BATCH_IMAGES, false)
+                    if (gate && model != null && actions is MutableList<*> &&
+                        imagesFor(model, chain.arg(0) as? Context).isNotEmpty()) {
                         @Suppress("UNCHECKED_CAST")
                         appendAction(actions as MutableList<Any?>, chain.arg(0) as? Context, cl)
+                    } else if (gate && model != null) {
+                        val modelName = model.javaClass.name
+                        if (modelName.contains("LinkPostForwardModel")) {
+                            module.logd(
+                                Log.WARN, MainModule.TAG,
+                                "帖子图片批量保存：帖子模型未解析到图片，跳过注入 (" + modelName + ")"
+                            )
+                        } else {
+                            module.logd(
+                                Log.DEBUG, MainModule.TAG,
+                                "帖子图片批量保存：非帖子分享面板，跳过注入 (" + modelName + ")"
+                            )
+                        }
+                    } else if (!gate && model != null) {
+                        module.logd(
+                            Log.DEBUG, MainModule.TAG,
+                            "帖子图片批量保存：post_batch_images=false，跳过注入"
+                        )
                     }
                 } catch (t: Throwable) {
                     module.logd(Log.WARN, MainModule.TAG, "帖子批量保存入口构建失败: $t")

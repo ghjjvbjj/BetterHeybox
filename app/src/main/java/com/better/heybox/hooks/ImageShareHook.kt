@@ -30,6 +30,10 @@ class ImageShareHook(private val module: MainModule) {
     private var pendingImageShareMediaData: Any? = null
     private val showingBatchDialog = ThreadLocal<Boolean>()
     private val batchSaveRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val originalImageApiLock = Any()
+
+    @Volatile
+    private var originalImageApi: Pair<ClassLoader, Method>? = null
 
     fun install(cl: ClassLoader) {
         BatchImageSaveHook.handler = { context, urls, loader -> startBatchSaveUrls(context, urls, loader) }
@@ -49,6 +53,11 @@ class ImageShareHook(private val module: MainModule) {
                 val result = chain.proceed()
                 if (result is List<*>) {
                     val currentMediaData = chain.arg(1)
+                    module.logd(
+                        Log.INFO, MainModule.TAG,
+                        "图片长按菜单命中: handlers=" + result.size + " / mediaData=" +
+                                (if (currentMediaData == null) "null" else currentMediaData.javaClass.name)
+                    )
                     appendBatchSaveHandler(result, currentMediaData, cl)
                     appendSystemShareHandler(result, currentMediaData, cl)
                 } else {
@@ -107,7 +116,13 @@ class ImageShareHook(private val module: MainModule) {
                     }
                 }
                 val previous = showingBatchDialog.get()
-                showingBatchDialog.set(hasBatchHandler(dialog))
+                val batchHandler = hasBatchHandler(dialog)
+                module.logd(
+                    Log.INFO, MainModule.TAG,
+                    "分享对话框显示: 图片会话=" + isImageForward(readForwardModel(dialog, cl), cl) +
+                            " / 含批量保存处理器=" + batchHandler
+                )
+                showingBatchDialog.set(batchHandler)
                 try { chain.proceed() } finally { showingBatchDialog.set(previous) }
             }
 
@@ -155,7 +170,7 @@ class ImageShareHook(private val module: MainModule) {
         } catch (_: Throwable) { false }
     }
 
-    // 1153: Components.e().c() is the data set shown by the image viewer.
+
     private fun snapshotViewerImages(cl: ClassLoader, current: Any?): List<Any> {
         val components = Class.forName("com.heybox.imageviewer.core.Components", false, cl)
         val singleton = components.declaredFields.first { it.type == components }.apply { isAccessible = true }.get(null)
@@ -168,10 +183,20 @@ class ImageShareHook(private val module: MainModule) {
     }
 
     private fun appendBatchSaveHandler(handlers: List<*>, mediaData: Any?, cl: ClassLoader) {
-        if (!module.isEnabled(App.KEY_VIEWER_BATCH_IMAGES, false)) return
+        if (!module.isEnabled(App.KEY_VIEWER_BATCH_IMAGES, false)) {
+            module.logd(Log.INFO, MainModule.TAG, "图片查看器批量保存：开关关闭，跳过处理器注入")
+            return
+        }
         try {
-            if (handlers.filterNotNull().any { it.javaClass.getMethod("getTarget").invoke(it) == "BatchSaveImages" }) return
-            val callbackType = findLocalHandlerCallback(cl) ?: return
+            if (handlers.filterNotNull().any { it.javaClass.getMethod("getTarget").invoke(it) == "BatchSaveImages" }) {
+                module.logd(Log.INFO, MainModule.TAG, "图片查看器批量保存：处理器已存在，跳过")
+                return
+            }
+            val callbackType = findLocalHandlerCallback(cl)
+            if (callbackType == null) {
+                module.logd(Log.WARN, MainModule.TAG, "图片查看器批量保存：未找到本地回调接口，跳过")
+                return
+            }
             val localHandler = Class.forName("com.max.common.common.share.local.c", false, cl)
             val callback = Proxy.newProxyInstance(cl, arrayOf(callbackType)) { _, method, _ ->
                 if (method.name == "invoke") startBatchSave(mediaData, cl)
@@ -181,6 +206,7 @@ class ImageShareHook(private val module: MainModule) {
                 .newInstance("BatchSaveImages", callback)
             @Suppress("UNCHECKED_CAST")
             (handlers as MutableList<Any?>).add(handler)
+            module.logd(Log.INFO, MainModule.TAG, "图片查看器批量保存：已追加处理器，count=" + handlers.size)
         } catch (t: Throwable) {
             module.logd(Log.WARN, MainModule.TAG, "追加批量保存处理器失败", t)
         }
@@ -199,21 +225,28 @@ class ImageShareHook(private val module: MainModule) {
     }
 
     private fun appendBatchSaveAction(actions: List<*>, cl: ClassLoader, context: Context?) {
-        if (!module.isEnabled(App.KEY_VIEWER_BATCH_IMAGES, false)) return
+        if (!module.isEnabled(App.KEY_VIEWER_BATCH_IMAGES, false)) {
+            module.logd(Log.INFO, MainModule.TAG, "图片分享面板批量保存：开关关闭，跳过动作注入")
+            return
+        }
         try {
             if (actions.filterNotNull().any {
                 val action = it.javaClass.getMethod("getAction").invoke(it)
                 action != null && action.javaClass.getMethod("getActionTag").invoke(action) == "BatchSaveImages"
-            }) return
+            }) {
+                module.logd(Log.INFO, MainModule.TAG, "图片分享面板批量保存：动作已存在，跳过")
+                return
+            }
             val actionType = Class.forName("com.max.data.model.share.IAction", false, cl)
             val custom = Class.forName("com.max.data.model.share.IAction\$CustomAction", false, cl)
                 .getConstructor(String::class.java).newInstance("BatchSaveImages")
             val action = Class.forName("com.max.data.bean.share.ActionObj", false, cl).getConstructor(
-                String::class.java, Integer::class.javaObjectType, String::class.java,
+                String::class.java, Int::class.javaObjectType, String::class.java,
                 String::class.java, String::class.java, String::class.java, actionType
             ).newInstance("批量保存原图", resolveShareArrowIcon(context), null, null, null, null, custom)
             @Suppress("UNCHECKED_CAST")
             (actions as MutableList<Any?>).add(action)
+            module.logd(Log.INFO, MainModule.TAG, "图片分享面板批量保存：已追加「批量保存原图」")
         } catch (t: Throwable) {
             module.logd(Log.WARN, MainModule.TAG, "追加批量保存动作失败", t)
         }
@@ -278,31 +311,7 @@ class ImageShareHook(private val module: MainModule) {
         for (media in images) {
             var file: File? = null
             try {
-                val type = media.javaClass
-                val current = type.getMethod("U").invoke(media) as? String ?: error("图片 URL 为空")
-                val cached = type.getMethod("j").invoke(media) as? String
-                val isOrigin = type.getMethod("m").invoke(media) as Boolean
-                val url = when {
-                    isOrigin -> current
-                    !cached.isNullOrBlank() -> cached
-                    else -> {
-                        val service = Class.forName("com.max.xiaoheihe.network.i", false, cl).getMethod("a").invoke(null)
-                        val api = Class.forName("com.max.xiaoheihe.network.e", false, cl)
-                        val observable = api.getMethod("N9", String::class.java).invoke(service, current)
-                        // Subscribe off the batch thread so a stalled host request cannot block the whole batch.
-                        val rx = Class.forName("io.reactivex.z", false, cl)
-                        val schedulerType = Class.forName("io.reactivex.h0", false, cl)
-                        val scheduler = Class.forName("io.reactivex.schedulers.b", false, cl).getMethod("d").invoke(null)
-                        val async = rx.getMethod("I5", schedulerType).invoke(observable, scheduler)
-                        val timed = rx.getMethod("E6", java.lang.Long.TYPE, java.util.concurrent.TimeUnit::class.java)
-                            .invoke(async, 20L, java.util.concurrent.TimeUnit.SECONDS)
-                        val result = rx.getMethod("o").invoke(timed)
-                        val info = result.javaClass.getMethod("getResult").invoke(result) ?: error("原图信息为空")
-                        info.javaClass.getMethod("getImgs").invoke(info) as? String ?: error("原图 URL 为空")
-                    }
-                }
-                val original = if (url.isBlank() && !isOrigin) originalFromKnownThumbnail(current)
-                    ?: error("原图接口未返回地址") else url
+                val original = resolveOriginalImageUrl(media, cl)
                 file = downloadOriginalImage(context, original)
                 if (publishBatchImage(context, file) == null) error("写入相册失败")
                 success++
@@ -318,8 +327,77 @@ class ImageShareHook(private val module: MainModule) {
         }
     }
 
-    // This unsigned max-c thumbnail query only applies an image transformation.
-    // Never strip other query parameters, which may contain authentication or signatures.
+    private fun resolveOriginalImageUrl(media: Any, cl: ClassLoader): String {
+        val type = media.javaClass
+        val current = (type.getMethod("U").invoke(media) as? String)?.takeIf { it.isNotBlank() }
+            ?: error("图片 URL 为空")
+        val cached = runCatching { type.getMethod("j").invoke(media) as? String }.getOrNull()
+        val isOrigin = runCatching { type.getMethod("m").invoke(media) as Boolean }.getOrDefault(false)
+        if (isOrigin) {
+            return current
+        }
+        if (!cached.isNullOrBlank()) {
+            return cached
+        }
+        var apiFailure: Throwable? = null
+        try {
+            val fromApi = requestOriginalImageUrl(cl, current)
+            if (fromApi.isNotBlank()) {
+                return fromApi
+            }
+        } catch (t: Throwable) {
+            apiFailure = t
+        }
+        val stripped = originalFromKnownThumbnail(current)
+        if (stripped != null) {
+            module.logd(
+                Log.INFO,
+                MainModule.TAG,
+                "原图接口不可用，改用去除处理参数的原图链接: " + (apiFailure?.message ?: "接口无返回")
+            )
+            return stripped
+        }
+        throw apiFailure ?: IllegalStateException("原图接口未返回地址")
+    }
+
+    private fun requestOriginalImageUrl(cl: ClassLoader, current: String): String {
+        val method = resolveOriginalImageApiMethod(cl)
+        val service = Class.forName("com.max.xiaoheihe.network.i", false, cl).getMethod("a").invoke(null)
+            ?: error("原图接口服务为空")
+        val observable = method.invoke(service, current)
+        val rx = Class.forName("io.reactivex.z", false, cl)
+        val schedulerType = Class.forName("io.reactivex.h0", false, cl)
+        val scheduler = Class.forName("io.reactivex.schedulers.b", false, cl).getMethod("d").invoke(null)
+        val async = rx.getMethod("I5", schedulerType).invoke(observable, scheduler)
+        val timed = rx.getMethod("E6", java.lang.Long.TYPE, java.util.concurrent.TimeUnit::class.java)
+            .invoke(async, 20L, java.util.concurrent.TimeUnit.SECONDS)
+        val result = rx.getMethod("o").invoke(timed)
+        val info = result.javaClass.getMethod("getResult").invoke(result) ?: error("原图信息为空")
+        return info.javaClass.getMethod("getImgs").invoke(info) as? String ?: error("原图 URL 为空")
+    }
+
+    private fun resolveOriginalImageApiMethod(cl: ClassLoader): Method {
+        val cached = originalImageApi
+        if (cached != null && cached.first === cl) {
+            return cached.second
+        }
+        synchronized(originalImageApiLock) {
+            val again = originalImageApi
+            if (again != null && again.first === cl) {
+                return again.second
+            }
+            val apiClass = Class.forName("com.max.xiaoheihe.network.e", false, cl)
+            val resolved = apiClass.methods.firstOrNull { method ->
+                method.parameterTypes.size == 1 &&
+                        method.parameterTypes[0] == String::class.java &&
+                        method.annotations.any { it.toString().contains(ORIGINAL_IMAGE_API_PATH) }
+            } ?: error("未找到原图接口方法: " + apiClass.name + "#" + ORIGINAL_IMAGE_API_PATH)
+            module.logd(Log.INFO, MainModule.TAG, "原图接口解析完成: " + apiClass.name + "#" + resolved.name)
+            originalImageApi = cl to resolved
+            return resolved
+        }
+    }
+
     private fun originalFromKnownThumbnail(url: String): String? {
         val uri = try { Uri.parse(url) } catch (_: Exception) { return null }
         val host = uri.host?.lowercase(Locale.ROOT) ?: return null
@@ -438,7 +516,7 @@ class ImageShareHook(private val module: MainModule) {
                 .newInstance("SystemShare")
 
             val actionObject = actionObjClass.getConstructor(
-                String::class.java, Integer::class.javaObjectType, String::class.java,
+                String::class.java, Int::class.javaObjectType, String::class.java,
                 String::class.java, String::class.java, String::class.java, actionClass
             ).newInstance(
                 "系统分享", resolveShareArrowIcon(context), null, null, null, null, customAction
@@ -584,6 +662,8 @@ class ImageShareHook(private val module: MainModule) {
     }
 
     companion object {
+
+        private const val ORIGINAL_IMAGE_API_PATH = "bbs/app/api/original/image"
 
         private fun resolveShareArrowIcon(context: Context?): Int {
             if (context == null) {

@@ -73,9 +73,66 @@ object WatchFetcher {
             "Referer" to "https://www.xiaoheihe.cn/"
         ))
 
+    private const val THROTTLE_BASE_MS = 120000L
+    private const val THROTTLE_MAX_MS = 1800000L
+
+    @Volatile
+    private var sThrottleUntil = 0L
+
+    @Volatile
+    private var sThrottleStrikes = 0
+
     @JvmStatic
     fun init(module: MainModule) {
         sModule = module
+    }
+
+    @JvmStatic
+    fun throttled(): Boolean = System.currentTimeMillis() < sThrottleUntil
+
+    @JvmStatic
+    fun throttledRemainingMs(): Long {
+        val left = sThrottleUntil - System.currentTimeMillis()
+        return if (left > 0L) left else 0L
+    }
+
+    private fun noteThrottled(source: String) {
+        val strikes = sThrottleStrikes + 1
+        sThrottleStrikes = strikes
+        var backoff = THROTTLE_BASE_MS
+        var i = 1
+        while (i < strikes && backoff < THROTTLE_MAX_MS) {
+            backoff *= 2L
+            i++
+        }
+        if (backoff > THROTTLE_MAX_MS) {
+            backoff = THROTTLE_MAX_MS
+        }
+        sThrottleUntil = System.currentTimeMillis() + backoff
+        log(
+            Log.WARN,
+            "接口返回非 JSON（" + source + "），判定为限流/反爬，本轮停止抓取，"
+                + (backoff / 1000L) + " 秒后再试"
+        )
+    }
+
+    private fun resetThrottle() {
+        sThrottleStrikes = 0
+        sThrottleUntil = 0L
+    }
+
+    private fun isBlockedBody(body: String?): Boolean {
+        if (body == null) {
+            return false
+        }
+        val s = body.trim()
+        if (s.isEmpty()) {
+            return false
+        }
+        if (!s.startsWith("{") && !s.startsWith("[")) {
+            return true
+        }
+        return s.contains("show_captcha") || s.contains("need_captcha")
     }
 
 
@@ -89,9 +146,16 @@ object WatchFetcher {
         if (userId == null || userId.isEmpty()) {
             return out
         }
+        if (throttled()) {
+            return out
+        }
         var body: String? = null
         for (path in USER_POSTS_PATHS) {
             body = HttpBridge.get(BASE + path + "?userid=" + userId + "&offset=0&limit=" + limit, BASE_HEADERS)
+            if (isBlockedBody(body)) {
+                noteThrottled(path)
+                return out
+            }
             if (body != null && body.isNotEmpty() && body.contains("link")) {
                 break
             }
@@ -102,10 +166,15 @@ object WatchFetcher {
         }
         try {
             collect(JSONObject(body), out, 0)
+            resetThrottle()
         } catch (t: Throwable) {
             log(Log.WARN, "user_posts 解析失败 userid=" + userId + " : " + t)
         }
-        log(Log.INFO, "user_posts userid=" + userId + " 解析出 " + out.size + " 条")
+        if (out.isEmpty()) {
+            log(Log.DEBUG, "user_posts userid=" + userId + " 无新增内容")
+        } else {
+            log(Log.INFO, "user_posts userid=" + userId + " 解析出 " + out.size + " 条")
+        }
         return out
     }
 
@@ -237,7 +306,7 @@ object WatchFetcher {
         if (keyword == null || keyword.trim().isEmpty()) {
             return out
         }
-        val q = URLEncoder.encode(keyword.trim())
+        val q = URLEncoder.encode(keyword.trim(), "UTF-8")
         for (path in TOPIC_SEARCH_PATHS) {
             val body = HttpBridge.get(
                 BASE + path + "?q=" + q + "&keyword=" + q + "&offset=0&limit=" + limit,
@@ -333,7 +402,7 @@ object WatchFetcher {
         if (keyword == null || keyword.trim().isEmpty()) {
             return out
         }
-        val q = URLEncoder.encode(keyword.trim())
+        val q = URLEncoder.encode(keyword.trim(), "UTF-8")
         for (path in SEARCH_PATHS) {
             val body = HttpBridge.get(
                 BASE + path + "?q=" + q + "&query=" + q + "&offset=0&limit=" + limit +
@@ -371,7 +440,7 @@ object WatchFetcher {
             }
         }
         if (seed != null && seed.trim().isNotEmpty() && out.size < limit) {
-            val q = URLEncoder.encode(seed.trim())
+            val q = URLEncoder.encode(seed.trim(), "UTF-8")
             for (path in SUGGEST_PATHS) {
                 val body = HttpBridge.get(BASE + path + "?q=" + q + "&query=" + q, BASE_HEADERS)
                 if (body != null && body.length > 10) {
@@ -672,7 +741,7 @@ object WatchFetcher {
         val m = DIGITS.matcher(s)
         if (m.find()) {
             try {
-                return m.group(1).toLong()
+                return m.group(1)?.toLong() ?: 0L
             } catch (ignored: Throwable) {
             }
         }
@@ -690,8 +759,8 @@ object WatchFetcher {
 
     private fun str(o: JSONObject, vararg keys: String): String? {
         for (k in keys) {
-            val v = o.optString(k, null)
-            if (v != null && v.isNotEmpty() && v != "null") {
+            val v = o.optString(k, "")
+            if (v.isNotEmpty() && v != "null") {
                 return v
             }
         }
