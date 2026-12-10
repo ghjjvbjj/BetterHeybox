@@ -32,6 +32,7 @@ class CommentSharePanelHook(private val module: MainModule) {
     private var lastForwardAt = 0L
 
     fun install(cl: ClassLoader) {
+        sInstance = this
         var actions = false
         var click = false
         var capture = false
@@ -518,6 +519,21 @@ class CommentSharePanelHook(private val module: MainModule) {
         return ""
     }
 
+    fun appendScreenshotActionToImagePanel(actions: MutableList<Any?>, cl: ClassLoader, context: Context?) {
+        if (recordedComment() == null) {
+            return
+        }
+        appendScreenshotAction(actions, cl, context)
+    }
+
+    fun screenshotRecordedCommentNow(): Boolean {
+        if (recordedComment() == null) {
+            return false
+        }
+        captureRecordedComment()
+        return true
+    }
+
     private fun captureRecordedComment() {
         if (!module.isEnabled(App.KEY_SCREENSHOT_ENABLED, true)) {
             return
@@ -775,8 +791,21 @@ class CommentSharePanelHook(private val module: MainModule) {
 
     companion object {
 
-        private const val SCREENSHOT_ACTION_TAG = "CommentScreenshot"
+        @Volatile
+        private var sInstance: CommentSharePanelHook? = null
+
+        const val SCREENSHOT_ACTION_TAG = "CommentScreenshot"
         private const val SCREENSHOT_ACTION_LABEL = "截图此评论"
+
+        fun appendScreenshotActionForImage(
+            actions: MutableList<Any?>, cl: ClassLoader, context: Context?
+        ) {
+            sInstance?.appendScreenshotActionToImagePanel(actions, cl, context)
+        }
+
+        fun captureRecordedCommentFromImagePanel(): Boolean {
+            return sInstance?.screenshotRecordedCommentNow() == true
+        }
 
         private const val FORWARD_SHARE_TTL_MS = 60_000L
         private const val REPLY_ACTION_TAG = "CommentReply"
@@ -792,7 +821,7 @@ class CommentSharePanelHook(private val module: MainModule) {
         private const val COMMENT_OBJ_CLASS = "com.max.basebbs.bean.BBSCommentObj"
         private val REPLY_INTENT_CLASS_CANDIDATES = arrayOf("md.b\$c", "hd.b\$c")
 
-        private val FUNCTION1_CLASS_CANDIDATES = arrayOf("io.l", "vn.l", "xn.l", "wn.l")
+        private val FUNCTION1_CLASS_CANDIDATES = arrayOf("jo.l", "io.l", "vn.l", "xn.l", "wn.l")
 
         private var sCommentTextClass: Class<*>? = null
         private var sSubCommentViewClass: Class<*>? = null

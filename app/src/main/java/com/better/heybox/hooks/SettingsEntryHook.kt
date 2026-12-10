@@ -36,6 +36,7 @@ import com.better.heybox.DexKitResolver
 import com.better.heybox.Diagnostics
 import com.better.heybox.GlassProvider
 import com.better.heybox.HeyboxBuilds
+import com.better.heybox.HeyboxDialogs
 import com.better.heybox.HeyboxPrefs
 import com.better.heybox.HeyboxTargets
 import com.better.heybox.LogRecorder
@@ -2976,11 +2977,7 @@ class SettingsEntryHook(private val module: MainModule) {
             sb.append("Build type: ").append(if (BuildFlags.DEBUG) "debug" else "release").append('\n')
             sb.append('\n').append("----- Host process checkpoints (this process) -----\n")
                 .append(Checkpoint.dump(150))
-            AlertDialog.Builder(activity)
-                .setTitle("运行状态")
-                .setMessage(sb.toString())
-                .setPositiveButton("确定", null)
-                .show()
+            HeyboxDialogs.info(module, activity, "运行状态", sb.toString())
         } catch (t: Throwable) {
             module.logd(Log.WARN, MainModule.TAG, "运行状态弹窗失败: " + t)
         }
@@ -3146,11 +3143,7 @@ class SettingsEntryHook(private val module: MainModule) {
             val sb = StringBuilder()
             sb.append("广告 content_type: ").append(PromoteDetector.contentTypesInfo()).append('\n')
             sb.append(HeyboxTargets.report())
-            AlertDialog.Builder(activity)
-                .setTitle("目标解析状态")
-                .setMessage(sb.toString())
-                .setPositiveButton("确定", null)
-                .show()
+            HeyboxDialogs.info(module, activity, "目标解析状态", sb.toString())
         } catch (t: Throwable) {
             module.logd(Log.WARN, MainModule.TAG, "目标解析状态弹窗失败: " + t)
         }
@@ -4147,6 +4140,11 @@ class SettingsEntryHook(private val module: MainModule) {
                     App.KEY_POST_FILTER_FOLLOW_BLOCK, false, false
                 ),
                 SwitchDef(
+                    "首页关注页参与屏蔽",
+                    "仅控制首页「关注」Tab；关闭时该页不再按发帖规则屏蔽",
+                    App.KEY_POST_FILTER_HOME_FOLLOW_BLOCK, false, false
+                ),
+                SwitchDef(
                     "关键词屏蔽",
                     if (kwCount > 0) "已配置 " + kwCount + " 个"
                     else "命中标题或正文即屏蔽",
@@ -4867,7 +4865,7 @@ class SettingsEntryHook(private val module: MainModule) {
             )
             return SettingsGroup(
                 "底部导航栏", arrayOf(
-                    SwitchDef("禁止底栏热更新", "保留已有底栏策略和图标；仅支持 " + HeyboxBuilds.describe() + "，重启生效", App.KEY_BLOCK_BOTTOM_TAB_UPDATE, false, true),
+                    SwitchDef("禁止底栏热更新", "保留已有底栏策略和图标；重启生效", App.KEY_BLOCK_BOTTOM_TAB_UPDATE, false, true),
                     SwitchDef("隐藏「" + home + "」", null, App.KEY_HIDE_TAB_HOME, false, true),
                     SwitchDef("隐藏「" + slot2 + "」", null, App.KEY_HIDE_TAB_HOT, false, true),
                     SwitchDef("隐藏「" + slot4 + "」", null, App.KEY_HIDE_TAB_GAME, false, true),

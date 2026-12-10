@@ -1350,7 +1350,29 @@ class PostFilterHook(module: MainModule) {
     }
 
     private fun followBlockEnabled(): Boolean {
+        if (isHomeFollowContextNow()) {
+            return module.isEnabled(App.KEY_POST_FILTER_HOME_FOLLOW_BLOCK, false)
+        }
         return module.isEnabled(App.KEY_POST_FILTER_FOLLOW_BLOCK, false)
+    }
+
+    private fun isHomeFollowContextNow(): Boolean {
+        if (SearchContextTracker.isHomeFollowContext()) {
+            return true
+        }
+        return try {
+            for (frame in Thread.currentThread().stackTrace) {
+                if (frame.className.startsWith(
+                        "com.max.xiaoheihe.module.bbs.FollowedMomentsFragment"
+                    )
+                ) {
+                    return true
+                }
+            }
+            false
+        } catch (ignored: Throwable) {
+            false
+        }
     }
 
     private fun isFollowLikeContext(): Boolean {
@@ -1363,6 +1385,7 @@ class PostFilterHook(module: MainModule) {
                 if (name.startsWith("com.max.xiaoheihe.module.account.MeHomeActivity")
                     || name.startsWith("com.max.xiaoheihe.module.account.FollowingAndFansActivity")
                     || name.startsWith("com.max.xiaoheihe.module.bbs.UserBBSInfoFragment")
+                    || name.startsWith("com.max.xiaoheihe.module.bbs.FollowedMomentsFragment")
                 ) {
                     return true
                 }
@@ -1385,10 +1408,15 @@ class PostFilterHook(module: MainModule) {
             return cached
         }
         val value = try {
-            Class.forName("com.max.xiaoheihe.utils.g1", false, cl)
+            Class.forName("com.max.xiaoheihe.utils.m1", false, cl)
                 .getMethod("j").invoke(null)
         } catch (t: Throwable) {
-            null
+            try {
+                Class.forName("com.max.xiaoheihe.utils.g1", false, cl)
+                    .getMethod("j").invoke(null)
+            } catch (t2: Throwable) {
+                null
+            }
         }
         val text = if (value == null) "" else stringify(value).trim()
         sOwnUserId = if (text.isEmpty() || text == "-1") null else text
