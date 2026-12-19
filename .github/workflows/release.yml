@@ -5,7 +5,8 @@ on:
     inputs:
       version:
         description: "版本号"
-        required: true
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -50,6 +51,19 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           version="${INPUT_VERSION#v}"
+          if [ -z "$version" ]; then
+            latest_tag="$(git tag --list 'v*' --sort=-version:refname | head -n 1)"
+            if [ -n "$latest_tag" ]; then
+              latest_version="${latest_tag#v}"
+              if [[ "$latest_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+                major="${BASH_REMATCH[1]}"
+                minor="${BASH_REMATCH[2]}"
+                patch=$((10#${BASH_REMATCH[3]} + 1))
+                version="${major}.${minor}.${patch}"
+              fi
+            fi
+          fi
+
           if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "版本号必须是 vX.X.X，例如 v0.3.1；实际收到: $INPUT_VERSION" >&2
             exit 1
